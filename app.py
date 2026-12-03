@@ -532,7 +532,7 @@ def move_stage_if_in(deal_id, from_stage_ids, to_stage_id, label=None):
     return f"stage left alone (stage {stage_id})"
 
 def handle_measure(conn, event_type, deal_id, task_id, object_date):
-    """Apply an Arrivy measure-task event to the deal: set/clear the measure_date field and advance/roll back the stage by event type. Returns a short action summary string."""
+    """Apply an Arrivy measure-task event to the deal: set/clear the measure_date field and advance/roll back the stage by event type. Completion is only noted and logged — no Pipedrive change. Returns a short action summary string."""
     date = parse_arrivy_date(object_date)
     if event_type in ("TASK_CREATED", "TASK_UPDATED", "TASK_RESCHEDULED"):
         pd_update_deal(deal_id, {PD_FIELDS["measure_date"]: date})
@@ -549,9 +549,9 @@ def handle_measure(conn, event_type, deal_id, task_id, object_date):
         upsert_task_state(conn, task_id, deal_id, "measure", date, status="cancelled")
         return f"Cleared measure date, {move_stage_if_in(deal_id, {MEASURE_SCHEDULED_STAGE_ID}, MEASURE_ROLLBACK_STAGE_ID, 'In Store - Contact')}"
     elif event_type == "TASK_COMPLETED":
+        # Completion is only noted and logged — it never touches the Pipedrive deal.
         upsert_task_state(conn, task_id, deal_id, "measure", date, status="completed")
-        pd_move_stage(deal_id, MEASURE_COMPLETE_STAGE_ID)
-        return "Moved to Measure Complete"
+        return "Measure completed (no Pipedrive change)"
 
 def handle_inspection(conn, event_type, deal_id, task_id, object_date):
     """Apply an Arrivy inspection-task event to the deal: set/clear the date in the
