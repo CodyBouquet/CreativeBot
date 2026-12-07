@@ -88,7 +88,7 @@ INSTALL_COMPLETE_STAGE_ID      = 12
 INSTALL_SCHEDULED_STAGE_ID     = 10
 INSTALL_READY_TO_SCHEDULE_ID   = 9
 MEASURE_COMPLETE_STAGE_ID      = 5
-MEASURE_SCHEDULED_STAGE_ID     = 4    # "Measure scheduled" — the only stage a measure rollback may leave
+MEASURE_SCHEDULED_STAGE_ID     = 4    # "Measure scheduled" — the only stage a measure rollback or completion may move a deal out of
 MEASURE_ROLLBACK_STAGE_ID      = 70   # "in store contact" — when measure is cancelled/deleted
 # Scheduling a measure only advances a deal that is still in an early sales stage; anything
 # further along keeps the stage it already has.
@@ -532,7 +532,7 @@ def move_stage_if_in(deal_id, from_stage_ids, to_stage_id, label=None):
     return f"stage left alone (stage {stage_id})"
 
 def handle_measure(conn, event_type, deal_id, task_id, object_date):
-    """Apply an Arrivy measure-task event to the deal: set/clear the measure_date field and advance/roll back the stage by event type. Completion is only noted and logged — no Pipedrive change. Returns a short action summary string."""
+    """Apply an Arrivy measure-task event to the deal: set/clear the measure_date field and advance/roll back the stage by event type. Completion advances to Measure Complete only from Measure Scheduled. Returns a short action summary string."""
     date = parse_arrivy_date(object_date)
     if event_type in ("TASK_CREATED", "TASK_UPDATED", "TASK_RESCHEDULED"):
         pd_update_deal(deal_id, {PD_FIELDS["measure_date"]: date})
@@ -549,9 +549,12 @@ def handle_measure(conn, event_type, deal_id, task_id, object_date):
         upsert_task_state(conn, task_id, deal_id, "measure", date, status="cancelled")
         return f"Cleared measure date, {move_stage_if_in(deal_id, {MEASURE_SCHEDULED_STAGE_ID}, MEASURE_ROLLBACK_STAGE_ID, 'In Store - Contact')}"
     elif event_type == "TASK_COMPLETED":
-        # Completion is only noted and logged — it never touches the Pipedrive deal.
+        # Completion is noted and logged; the deal only advances to Measure Complete if it is
+        # still sitting in Measure Scheduled — any other stage is left alone.
         upsert_task_state(conn, task_id, deal_id, "measure", date, status="completed")
-        return "Measure completed (no Pipedrive change)"
+        moved = move_stage_if_in(deal_id, {MEASURE_SCHEDULED_STAGE_ID},
+                                 MEASURE_COMPLETE_STAGE_ID, "Measure Complete")
+        return f"Measure completed, {moved}"
 
 def handle_inspection(conn, event_type, deal_id, task_id, object_date):
     """Apply an Arrivy inspection-task event to the deal: set/clear the date in the
