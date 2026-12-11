@@ -62,15 +62,17 @@ for _var, _val in _REQUIRED_ENV.items():
 
 # Arrivy template IDs → task type
 # Note: repair is treated as install (shares Pipedrive install fields & stages).
-# Pickup and customer pickup are treated as delivery (share delivery_date field).
+# Customer pickup is treated as delivery (shares the delivery_date field). Pickup
+# has its own type: it never writes a date to the deal (see handle_pickup).
 REPAIR_TEMPLATE_ID = 4649593254445056
+PICKUP_TEMPLATE_ID = 6631019675910144
 TEMPLATE_MAP = {
     5395407346073600: "install",
     5627485400596480: "measure",
     5278551184506880: "delivery",
     5546469558321152: "inspection",
     REPAIR_TEMPLATE_ID: "install",    # repair — same process as install
-    6631019675910144: "delivery",     # pickup
+    PICKUP_TEMPLATE_ID: "pickup",
     538634486456320:  "delivery",     # customer pickup
 }
 
@@ -322,6 +324,13 @@ def init_db():
         ev_cols = [r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()]
         if "action" not in ev_cols:
             conn.execute("ALTER TABLE events ADD COLUMN action TEXT")
+        # Migrate: pickup tasks used to be filed as delivery. Re-file them so a later
+        # delete, delivery recalc or manual resync can't write their date to the deal.
+        conn.execute(
+            "UPDATE task_state SET task_type='pickup' WHERE task_type='delivery' AND task_id IN "
+            "(SELECT task_id FROM events WHERE task_id IS NOT NULL "
+            " AND json_extract(raw_json, '$.OBJECT_TEMPLATE_ID') = ?)",
+            (PICKUP_TEMPLATE_ID,))
     m365_directory.init_schema()  # /api/users joins m365_users
     logger.info(f"Database initialised at {DB_PATH}")
 
@@ -600,6 +609,21 @@ def handle_delivery(conn, event_type, deal_id, task_id, object_date):
         pd_update_deal(deal_id, {PD_FIELDS["delivery_status"]: DELIVERY_STATUS_COMPLETE_ID})
         upsert_task_state(conn, task_id, deal_id, "delivery", date, status="completed")
         return "Marked delivery complete"
+
+def handle_pickup(conn, event_type, deal_id, task_id, object_date):
+    """Apply an Arrivy pickup-task event: track the task, and on completion mark delivery_status
+    complete. A pickup never sets or clears the deal's delivery_date. Returns an action summary string."""
+    date = parse_arrivy_date(object_date)
+    if event_type == "TASK_DELETED":
+        delete_task_state(conn, task_id)
+        return "Pickup deleted (no Pipedrive change)"
+    if event_type == "TASK_COMPLETED":
+        pd_update_deal(deal_id, {PD_FIELDS["delivery_status"]: DELIVERY_STATUS_COMPLETE_ID})
+        upsert_task_state(conn, task_id, deal_id, "pickup", date, status="completed")
+        return "Marked delivery complete (pickup)"
+    status = "cancelled" if event_type == "TASK_CANCELLED" else "active"
+    upsert_task_state(conn, task_id, deal_id, "pickup", date, status=status)
+    return "Pickup logged (no date written to Pipedrive)"
 
 def recalc_install(conn, deal_id):
     """Recompute a deal's two install date fields (and install_phase) from its active install tasks, earliest first. Rows with a cleared date are dropped; install_phase is only written, never cleared. Returns the ordered list of install dates."""
@@ -1512,6 +1536,8 @@ def arrivy_webhook():
                             action = handle_measure(conn, event_type, deal_id, task_id, object_date)
                         elif task_type == "delivery":
                             action = handle_delivery(conn, event_type, deal_id, task_id, object_date)
+                        elif task_type == "pickup":
+                            action = handle_pickup(conn, event_type, deal_id, task_id, object_date)
                         elif task_type == "install":
                             action = handle_install(conn, event_type, deal_id, task_id, object_date, extra_fields)
                         elif task_type == "inspection":

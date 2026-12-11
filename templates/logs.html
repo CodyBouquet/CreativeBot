@@ -313,6 +313,7 @@
     <option value="install">Install</option>
     <option value="measure">Measure</option>
     <option value="delivery">Delivery</option>
+    <option value="pickup">Pickup</option>
     <option value="inspection">Inspection</option>
     <option value="customer">Customer sync</option>
     <option value="costing">Costing sync</option>
@@ -429,7 +430,7 @@
       return;
     }
 
-    const BADGE = { install: 'install', measure: 'measure', delivery: 'delivery', inspection: 'install',
+    const BADGE = { install: 'install', measure: 'measure', delivery: 'delivery', pickup: 'delivery', inspection: 'install',
                     customer: 'customer', costing: 'costing' };
     tbody.innerHTML = filtered.map(log => {
       const badge = BADGE[log.task_type] || 'unknown';
